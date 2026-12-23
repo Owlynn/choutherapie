@@ -1,4 +1,15 @@
-# Conception, à valider avant de coder
+# Conception
+
+> **Décision :** Carnet est un artefact Claude (dossier `artefact/`), pour deux personnes, et non une app Nuxt / Supabase.
+> Les parcours et le rôle de l'IA ci-dessous restent valables. Les parties 2, 3, 5 et 6 et `schema-brouillon.sql` décrivent l'ancienne piste, gardée pour mémoire.
+>
+> Ce qui change :
+> - Accès : chacun lit et écrit son espace privé ; l'espace commun est lu par toute personne ayant l'accès « Contributeur », et chacun n'y modifie que ses textes.
+> - Pas de chiffrement ajouté par l'app. Le code verrouille l'écran, il ne chiffre pas.
+> - Pas d'invitation par code : on partage l'artefact à une seule personne. Pas de notifications.
+> - Les règles de la séance à deux (accord des deux, tour de parole) sont tenues par la page, pas par la base.
+>
+> Test : `node tests/parcours.js` (personnes fictives, IA simulée).
 
 Détail SQL : [`schema-brouillon.sql`](schema-brouillon.sql).
 

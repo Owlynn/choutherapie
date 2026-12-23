@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Carnet</title>
+<meta name="claude:search" content="Carnet en français, pensé pour le téléphone, à utiliser seul ou à deux. On y écrit des notes privées, on parle avec une IA qui pose des questions, on prépare des rendez-vous et on partage des sujets, des accords et des mercis. Couleurs prune et pêche, peu de texte par écran, mode sombre. Autres noms : journal, carnet partagé, espace de discussion guidée.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top"><b>Carnet</b><span></span><button id="btn-aide">Aide</button><button id="btn-quit">Quitter</button></header>
+<main id="main"><p class="soft">Ouverture…</p></main>
+<nav id="nav" hidden></nav>
+<dialog id="sheet"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<section id="decoy" hidden><h1>Liste</h1><ul><li>Pain</li><li>Lait</li><li>Pommes</li><li>Riz</li><li>Piles AA</li></ul><button id="btn-back">Rouvrir</button></section>
+<script src="prompts.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
