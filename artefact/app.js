@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const main = $('main'), sheetEl = $('sheet');
 let db, user, sample, downloads, dictation, me;
 let mine = {}, common = {}, members = {}, otherId = null, unsubOther = null;
-let ready = false, failed = '', locked = false, membersReady = false;
+let wiping = false, ready = false, failed = '', locked = false, membersReady = false;
 let route = ['moi'], drafts = {}, busy = '', live = '', alerted = {}, lastHidden = 0;
 
 // ---------- Petits outils ----------
@@ -44,11 +44,12 @@ const val = id => (drafts[id] ?? $(id)?.value ?? '').trim();
 function clear(id) { delete drafts[id]; if ($(id)) $(id).value = ''; }
 
 // ---------- Enregistrement ----------
-const queue = {};
+const queue = {}, pending = {};
 function write(path, data) { // une écriture à la fois par document
   const run = () => data ? db.doc(path).set(data) : db.doc(path).delete();
   const w = (queue[path] || Promise.resolve()).catch(() => {}).then(run);
-  queue[path] = w;
+  queue[path] = w; pending[path] = (pending[path] || 0) + 1;
+  const free = () => { if (!--pending[path]) delete pending[path]; }; w.then(free, free);
   w.catch(e => toast(e.code === 'invalid_argument' ? 'Enregistrement refusé. Il faut un accès « Contributeur ».' : 'Pas enregistré. Vérifiez la connexion.'));
   return w;
 }
@@ -121,7 +122,7 @@ async function answer(id) {
       }
     });
     if (text.includes('[ALERTE]')) alertPrivate(id);
-    if (mine[id]) await save(id, { msgs: [...mine[id].msgs, { r: 'a', t: text.replace('[ALERTE]', '').trim(), at: Date.now() }] });
+    if (mine[id]) save(id, { msgs: [...mine[id].msgs, { r: 'a', t: text.replace('[ALERTE]', '').trim(), at: Date.now() }] });
   });
 }
 function newEntry(text, mode = 'libre') {
@@ -222,8 +223,8 @@ views.depot = id => {
     field('d-' + id, { 'aria-label': 'Votre message', placeholder: 'Continuer…' }),
     h('div', { class: 'acts', 'data-live': 'send' }, btn('Garder pour moi', () => send(false), 'alt'), btn('Envoyer à l’IA', () => send(true), 'go', { disabled: !!busy }), mic('d-' + id)),
     h('ul', { class: 'rows', 'data-live': 'more' },
-      spoke && row(d.recap ? 'Voir le récap' : 'Faire un récap', 'Tout sera modifiable', () => d.recap ? go('recap', id) : makeRecap(id)),
-      spoke && row('Terminer et garder l’essentiel', 'Pour que l’IA s’en souvienne la prochaine fois', () => finish(id)),
+      spoke && busy !== id && row(d.recap ? 'Voir le récap' : 'Faire un récap', 'Tout sera modifiable', () => d.recap ? go('recap', id) : makeRecap(id)),
+      spoke && busy !== id && row('Terminer et garder l’essentiel', 'Pour que l’IA s’en souvienne la prochaine fois', () => finish(id)),
       row('Supprimer', '', async () => { if (await ask('Supprimer ce dépôt ?', 'C’est définitif.', 'Supprimer')) { drop(id); go('fil'); } }))];
 };
 async function finish(id) {
@@ -428,7 +429,7 @@ async function pdf(s, items) {
 }
 
 // ---------- RÉGLAGES ----------
-const lien = async t => { const s = prof().sel; const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(t), 'PBKDF2', false, ['deriveBits']); const b = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(s), iterations: 2e5 }, k, 256); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); };
+const hache = async (t, s) => { const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(t), 'PBKDF2', false, ['deriveBits']); const b = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(s), iterations: 2e5 }, k, 256); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); };
 views.reglages = () => {
   const c = prof();
   return [back('moi'), h('h1', null, 'Réglages'),
@@ -452,12 +453,12 @@ views.qui = () => [back('reglages'), h('h1', null, 'Qui peut voir quoi'),
   p('« Quitter » cache l’écran mais n’efface pas l’historique du navigateur.')];
 views.code = () => [back('reglages'), h('h1', null, 'Votre code'), p('4 à 8 chiffres. En cas d’oubli, il faudra attendre 24 heures pour le retirer.'),
   h('input', { id: 'code-new', type: 'password', inputmode: 'numeric', maxlength: 8, autocomplete: 'off', 'aria-label': 'Nouveau code' }),
-  h('div', { class: 'acts' }, btn('Enregistrer', async () => { const v = $('code-new').value; if (!/^\d{4,8}$/.test(v)) { toast('Entre 4 et 8 chiffres.'); return; } mine.profil = { ...prof(), sel: uid() + uid() }; await save('profil', { code: await lien(v), oubli: null }); toast('Code ajouté.'); go('reglages'); }, 'go'))];
+  h('div', { class: 'acts' }, btn('Enregistrer', async () => { const v = $('code-new').value; if (!/^\d{4,8}$/.test(v)) { toast('Entre 4 et 8 chiffres.'); return; } const sel = uid() + uid(), code = await hache(v, sel); await save('profil', { code, sel, oubli: null }); toast('Code ajouté.'); go('reglages'); }, 'go'))];
 let tries = 0, waitUntil = 0;
 function lockView() {
   const o = prof().oubli, open = () => { locked = false; tries = 0; render(); };
   const check = async e => { e?.preventDefault(); if (Date.now() < waitUntil) { toast('Patientez une minute.'); return; }
-    if (await lien($('code-in').value) === prof().code) { if (o) save('profil', { oubli: null }); open(); } else { $('code-in').value = ''; if (++tries >= 5) { waitUntil = Date.now() + 6e4; tries = 0; } toast('Code incorrect.'); } };
+    if (await hache($('code-in').value, prof().sel) === prof().code) { if (o) save('profil', { oubli: null }); open(); } else { $('code-in').value = ''; if (++tries >= 5) { waitUntil = Date.now() + 6e4; tries = 0; } toast('Code incorrect.'); } };
   return [h('h1', null, 'Code'), h('form', { onsubmit: check }, h('input', { id: 'code-in', type: 'password', inputmode: 'numeric', autocomplete: 'off', 'aria-label': 'Code' }), h('div', { class: 'acts' }, h('button', { class: 'go' }, 'Ouvrir'))),
     !o ? btn('Code oublié', () => { save('profil', { oubli: Date.now() }); render(); }, '', { style: 'padding-inline:0' })
       : Date.now() - o > 864e5 ? btn('Retirer le code', () => { save('profil', { code: null, sel: null, oubli: null }); open(); }, 'alt') : p(`Vous pourrez retirer le code ${day(o + 864e5)} à ${hour(o + 864e5)}.`, 'soft')];
@@ -475,9 +476,9 @@ async function takeBack(keep) {
 }
 async function wipe() {
   if (!await ask('Tout supprimer ?', 'Votre espace privé et tout ce que vous avez partagé seront effacés. C’est définitif.', 'Tout supprimer')) return;
-  main.replaceChildren(p('Suppression…'));
-  try { await takeBack(false); for (const id of Object.keys(mine)) await drop(id); drafts = {}; alerted = {}; route = ['moi']; render(); toast('Tout est supprimé.'); }
-  catch { render(); toast('Suppression incomplète. Réessayez.'); }
+  wiping = true; render();
+  try { await takeBack(false); for (const id of Object.keys(mine).sort(x => x === 'profil' ? 1 : -1)) await drop(id); wiping = false; drafts = {}; alerted = {}; route = ['moi']; render(); toast('Tout est supprimé.'); }
+  catch { wiping = false; render(); toast('Suppression incomplète. Réessayez.'); }
 }
 
 // ---------- ARRIVÉE ----------
@@ -493,6 +494,7 @@ const TABS = { moi: ['Moi', ['moi', 'depot', 'recap', 'reformuler', 'fil', 'memo
 function build() {
   if (failed) return [h('h1', null, 'Carnet'), p(failed)];
   if (!ready) return [p('Ouverture…', 'soft')];
+  if (wiping) return [p('Suppression en cours…')];
   if (locked) return lockView();
   if (!prof().name) return welcome();
   if (TABS.nous[1].includes(route[0]) && !inside()) return views.nous();
@@ -502,7 +504,7 @@ function render() {
   const act = document.activeElement, id = main.contains(act) && act.id, pos = id && act.selectionStart;
   main.replaceChildren(...build().flat(9).filter(Boolean));
   if (id && $(id)) { $(id).focus({ preventScroll: true }); try { $(id).setSelectionRange(pos, pos); } catch {} }
-  const nav = $('nav'); nav.hidden = !ready || locked || !prof().name || !!failed;
+  const nav = $('nav'); nav.hidden = !ready || wiping || locked || !prof().name || !!failed;
   nav.replaceChildren(...Object.entries(TABS).map(([k, [t, vs]]) => btn(t, () => go(k), '', { 'aria-current': vs.includes(route[0]) ? 'page' : null })));
 }
 // Quand quelque chose arrive pendant la saisie, on ne touche pas au champ en cours
@@ -524,7 +526,12 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) lastH
 setInterval(() => { if (['nous', 'pause'].includes(route[0]) && ready && !locked) refresh(); }, 3e4);
 
 // ---------- DÉMARRAGE ----------
-const toMap = s => Object.fromEntries(s.docs.map(d => [d.id, d.data()]));
+// Un document dont l'enregistrement est en cours garde sa version locale : une réponse plus ancienne ne l'écrase pas
+function toMap(s, base, local = {}) {
+  const m = Object.fromEntries(s.docs.map(d => [d.id, d.data()]));
+  for (const path of Object.keys(pending)) if (path.startsWith(base + '/')) { const id = path.slice(base.length + 1); if (local[id]) m[id] = local[id]; else delete m[id]; }
+  return m;
+}
 const lost = e => { failed = e.code === 'revoked' ? 'Ce carnet n’est plus accessible pour le moment.' : 'Le carnet ne répond pas. Rouvrez la page.'; render(); };
 async function start(kept) {
   drafts = kept?.drafts || {}; route = kept?.route || ['moi'];
@@ -536,22 +543,21 @@ async function start(kept) {
   Promise.all(['sample', 'downloads', 'dictation'].map(n => claude.use(n))).then(([a, b, c]) => { sample = a; downloads = b; dictation = c; setupMic(); if (ready) refresh(); });
   db.collection('data/users/' + me).onSnapshot(s => {
     if (s.metadata.fromCache && !ready) return;
-    if (s.metadata.hasPendingWrites) return;
-    mine = toMap(s);
+    mine = toMap(s, 'data/users/' + me, mine);
     if (!ready) { ready = true; clearTimeout(slow); locked = !!prof().code; render(); } else refresh();
   }, lost);
   db.collection('membres').onSnapshot(s => {
     if (s.metadata.fromCache && !membersReady) return;
     membersReady = true;
-    members = Object.fromEntries(Object.entries(toMap(s)).sort((a, b) => a[1].at - b[1].at).slice(0, 2));
+    members = Object.fromEntries(Object.entries(toMap(s, 'membres', members)).sort((a, b) => a[1].at - b[1].at).slice(0, 2));
     const o = members[me] ? Object.keys(members).find(x => x !== me) || null : null;
     if (o !== otherId) {
       unsubOther?.(); unsubOther = null; if (otherId) delete common[otherId]; otherId = o;
-      if (o) unsubOther = db.collection(`nous/${o}/items`).onSnapshot(q => { common[o] = toMap(q); if (ready) refresh(); }, lost);
+      if (o) unsubOther = db.collection(`nous/${o}/items`).onSnapshot(q => { common[o] = toMap(q, `nous/${o}/items`); if (ready) refresh(); }, lost);
     }
     if (ready) refresh();
   }, lost);
-  db.collection(`nous/${me}/items`).onSnapshot(s => { if (s.metadata.hasPendingWrites) return; common[me] = toMap(s); if (ready) refresh(); }, lost);
+  db.collection(`nous/${me}/items`).onSnapshot(s => { common[me] = toMap(s, `nous/${me}/items`, common[me]); if (ready) refresh(); }, lost);
 }
 const hot = window.claude?.hot;
 hot?.snapshot(() => ({ drafts, route }));

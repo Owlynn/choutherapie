@@ -1,7 +1,10 @@
 // Parcours à deux avec des personnes fictives. Fausse base (mêmes règles d'accès) et IA simulée.
 // node tests/parcours.js [dossier-captures]
+let pages = [];
 const { chromium } = require('playwright'); const http = require('http'), fs = require('fs'), path = require('path');
 const dir = path.join(__dirname, '../artefact'), shots = process.argv[2];
+const PORT = +process.env.PORT || 8123;
+const LAT = +process.env.LAT || 0; // latence d'écriture, pour révéler les courses
 const store = {}, sent = []; let bad = 0;
 const ok = (c, t) => { console.log(c ? 'OK   ' : 'ECHEC', t); if (!c) bad++; };
 const own = (u, p) => [`data/users/${u}/`, `nous/${u}/`].some(x => p.startsWith(x)) || p === `membres/${u}`;
@@ -16,23 +19,23 @@ function ai(prompt) {
   return prompt.includes('détresse') ? '[ALERTE]\nJe prends cela au sérieux.' : 'Qu’avez-vous ressenti à ce moment-là ?';
 }
 (async () => {
-  await new Promise(r => srv.listen(8123, r)); const b = await chromium.launch(); const errs = [];
+  await new Promise(r => srv.listen(PORT, r)); const b = await chromium.launch(); const errs = [];
   const open = async (u, scheme = 'light') => {
     const c = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, colorScheme: scheme }); const pg = await c.newPage();
     await c.route(/^https:/, r => r.abort());
     pg.on('pageerror', e => errs.push(u + ': ' + e.message));
-    await c.exposeFunction('__w', (p, d) => { if (!own(u, p)) return 'refus'; if (d) store[p] = d; else delete store[p]; return ''; });
+    await c.exposeFunction('__w', async (p, d) => { await new Promise(r => setTimeout(r, LAT)); if (!own(u, p)) return 'refus'; if (d) store[p] = d; else delete store[p]; return ''; });
     await c.exposeFunction('__l', col => Object.entries(store).filter(([p]) => p.startsWith(col + '/') && !p.slice(col.length + 1).includes('/') && readable(u, p)).map(([p, d]) => [p.split('/').pop(), d]));
     await c.exposeFunction('__ai', x => { sent.push({ u, x }); return ai(x); });
     await c.addInitScript(u => {
-      const subs = [];
-      const col = p => ({ onSnapshot(cb) { let last; const t = async () => { const r = await __l(p), j = JSON.stringify(r); if (j !== last) { last = j; cb({ docs: r.map(([id, d]) => ({ id, data: () => d })), metadata: {} }); } }; subs.push(t); t(); const i = setInterval(t, 80); return () => clearInterval(i); } });
-      const doc = p => { const w = async d => { if (await __w(p, d)) throw { code: 'invalid_argument' }; }; return { set: w, delete: () => w(null) }; };
+      let writes = 0;
+      const col = p => ({ onSnapshot(cb) { let last; const t = async () => { const w0 = writes, r = await __l(p); if (w0 !== writes) return; const j = JSON.stringify(r); if (j !== last) { last = j; cb({ docs: r.map(([id, d]) => ({ id, data: () => d })), metadata: {} }); } }; t(); const i = setInterval(t, 80); return () => clearInterval(i); } });
+      const doc = p => { const w = async d => { const no = await __w(p, d); writes++; if (no) throw { code: 'invalid_argument' }; }; return { set: w, delete: () => w(null) }; };
       const txt = i => typeof i === 'string' ? i : i.map(m => m.content).join('\n');
       const sample = async (i, o) => { const text = await __ai(txt(i)); o?.onText?.({ text }); return { text }; }; sample.json = async i => JSON.parse(await __ai(txt(i)));
       window.claude = { use: async n => ({ db: { collection: col, doc }, user: { id: async () => u }, sample, downloads: { save: async f => { window.__saved = f.filename; } } })[n] || null };
     }, u);
-    await pg.goto('http://localhost:8123/'); pg.u = u;
+    await pg.goto(`http://localhost:${PORT}/`); pg.u = u; pages.push(pg);
     pg.setDefaultTimeout(4000);
     pg.tap2 = async t => { const open = await pg.locator('dialog[open]').count(); return pg.locator(open ? 'dialog[open]' : 'main,nav').getByRole('button', { name: t }).first().click(); };
     pg.has = t => pg.getByText(t).first().waitFor({ timeout: 3000 }).then(() => true, () => false);
@@ -69,7 +72,7 @@ function ai(prompt) {
   await B.locator('textarea').fill('J’ai peur de sa réaction ce soir'); await B.tap2('Envoyer'); ok(await B.has('Avant d’envoyer') && !Object.values(store).some(d => /peur de sa/.test(d.t || '')), 'signe de peur : arrêté avant que l’autre lise');
   await B.tap2('Ne pas envoyer'); ok(await B.has('3919'), 'aide affichée à B'); await B.shot('8-aide-privee-sombre');
   ok(!/3919|sansDuo|alert/.test(Object.entries(store).filter(([p]) => readable('ua', p) && !own('ua', p)).map(x => JSON.stringify(x)).join()) && !(await A.locator('main').innerText()).includes('3919'), 'A ne voit rien de l’alerte');
-  await B.locator('textarea').fill('dangerX'); await B.tap2('Envoyer'); ok(await A.has('nous arrêter là') && await A.has('La séance est terminée') && !(await A.locator('main').innerText()).includes('3919'), 'danger vu par l’IA : fin neutre pour A');
+  await B.waitForTimeout(200); await B.locator('textarea').fill('dangerX'); await B.tap2('Envoyer'); ok(await A.has('nous arrêter là') && await A.has('La séance est terminée') && !(await A.locator('main').innerText()).includes('3919'), 'danger vu par l’IA : fin neutre pour A');
   // reformuler + violence
   await A.tap2('Moi'); await A.tap2('Reformuler'); await A.fill('#f-in', 'Tu ne préviens jamais'); await A.locator('main .go').click(); await A.waitForSelector('#f-out'); ok((await A.inputValue('#f-out')).startsWith('Quand'), 'reformulation');
   const n1 = sent.length; await A.fill('#f-in', 'Il m’a frappée hier'); await A.locator('main .go').click(); ok(await A.has('Je ne vais pas adoucir') && sent.length === n1, 'violence : pas de reformulation');
@@ -88,4 +91,4 @@ function ai(prompt) {
   ok(!Object.keys(store).some(k => k.startsWith('nous/ub') || k === 'membres/ub') && Object.values(store).some(d => /Merci pour dimanche/.test(JSON.stringify(d.msgs || ''))), 'départ : textes retirés et gardés en privé');
   await A.tap2('Moi'); await A.tap2('Réglages'); await A.tap2('Tout supprimer'); await A.locator('dialog').getByRole('button', { name: 'Tout supprimer' }).click(); await A.has('Votre prénom'); ok(!Object.keys(store).some(k => k.includes('ua')), 'tout supprimer : rien ne reste');
   ok(!errs.length, 'aucune erreur de script ' + errs.join(' | ')); console.log(bad ? bad + ' échec(s)' : 'Tout passe'); await b.close(); srv.close(); process.exit(bad ? 1 : 0);
-})().catch(e => { console.error('ARRÊT', e.message); process.exit(1); });
+})().catch(async e => { console.error('ARRÊT', e.message); for (const g of pages) console.error(g.u, 'fenêtre :', await g.locator('dialog[open]').allInnerTexts().catch(() => ''), 'page :', (await g.locator('main').innerText().catch(() => '')).slice(0, 300)); process.exit(1); });
